@@ -12,7 +12,11 @@ wheels/
 # Environment variables
 .env
 agent/.env
+bot/.env
 
 # Generated artifacts
 memory.json
+bot/memory.json
+bot/workspace/*
+!bot/workspace/.gitkeep
 *.png

@@ -6,6 +6,10 @@ default:
 run:
     uv run python -m agent.run
 
+# Запуск Telegram-бота
+bot:
+    uv run python -m bot.run
+
 # Линтинг
 lint:
     uv run ruff check .
