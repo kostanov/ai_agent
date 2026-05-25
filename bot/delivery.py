@@ -11,6 +11,13 @@ from telebot import types
 from telebot.apihelper import ApiException
 
 from bot.assistant import ask_assistant
+from bot.uploads import (
+    build_file_task_prompt,
+    clear_pending,
+    get_pending,
+    prompt_what_to_do,
+    save_telegram_document,
+)
 
 MAX_MESSAGE_LENGTH = 4096
 TEXT_FILE_SUFFIXES = {
@@ -30,6 +37,30 @@ _FAKE_LINK_PATTERN = re.compile(
     r"\[([^\]]+)\]\((?:sandbox|file):[^)]+\)|(?:sandbox|file):/\S+",
     re.IGNORECASE,
 )
+# Строки только о доставке файла/QR — не слать отдельным сообщением
+_BOILERPLATE_LINE = re.compile(
+    r"^(?:"
+    r"файл(?:\s+с\s+)?.*отправлен.*"
+    r"|.*qr[\s-]*код.*отправлен.*"
+    r"|.*отправлен\s+в\s+чат.*"
+    r"|скачайте\s+вложение.*"
+    r"|готово\.?"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def _is_boilerplate_line(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped:
+        return True
+    return bool(_BOILERPLATE_LINE.match(stripped))
+
+
+def _clean_reply_text(text: str) -> str:
+    text = _FAKE_LINK_PATTERN.sub(r"\1", text).strip()
+    lines = [line for line in text.splitlines() if not _is_boilerplate_line(line)]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 @dataclass
@@ -143,11 +174,11 @@ def send_artifacts(
 
 
 def format_reply(text: str, delivery: DeliveryResult) -> str:
-    text = _FAKE_LINK_PATTERN.sub(r"\1", text).strip()
+    text = _clean_reply_text(text)
 
-    if delivery.api_sent:
-        names = ", ".join(delivery.api_sent)
-        return text or f"Файл отправлен: {names}"
+    # Бинарное вложение уже в чате — не дублируем «файл отправлен»
+    if delivery.api_sent and not delivery.used_fallback:
+        return text
 
     if delivery.text_sent:
         names = ", ".join(delivery.text_sent)
@@ -165,6 +196,29 @@ def format_reply(text: str, delivery: DeliveryResult) -> str:
     return text or "Готово."
 
 
+def _reply_from_assistant(
+    bot: telebot.TeleBot,
+    chat_id: int,
+    response,
+) -> None:
+    delivery = send_artifacts(
+        bot,
+        chat_id,
+        response.images,
+        response.files,
+        response.qr_texts,
+    )
+    reply_text = format_reply(response.text, delivery)
+    if delivery.failed:
+        reply_text += (
+            "\n\n⚠️ Эмулятор Telegram не поддерживает sendPhoto/sendDocument для: "
+            + ", ".join(delivery.failed)
+            + ".\nФайлы сохранены в bot/workspace/."
+        )
+    if reply_text:
+        send_text(bot, chat_id, reply_text)
+
+
 def register_handlers(bot: telebot.TeleBot, assistant) -> None:
     @bot.message_handler(commands=["start", "help"])
     def handle_start(message: types.Message) -> None:
@@ -174,10 +228,44 @@ def register_handlers(bot: telebot.TeleBot, assistant) -> None:
             "Примеры:\n"
             "• Какая погода в Москве?\n"
             "• Сколько стоит bitcoin?\n"
-            "• Какой курс рубля?\n"
             "• Создай QR-код для текста: hello\n\n"
-            "Файлы и QR-коды пришлю в чат (текстом, если эмулятор не поддерживает вложения).",
+            "📎 Отправьте файл (txt, md, pdf, docx) — спрошу, что с ним сделать.\n"
+            "Затем напишите задачу: пересказ, перевод, тезисы и т.д.",
         )
+
+    @bot.message_handler(commands=["cancel"])
+    def handle_cancel(message: types.Message) -> None:
+        removed = clear_pending(message.chat.id)
+        if removed:
+            bot.reply_to(message, f"Загрузка `{removed.filename}` отменена.")
+        else:
+            bot.reply_to(message, "Нет ожидающего файла.")
+
+    @bot.message_handler(content_types=["document"])
+    def handle_document(message: types.Message) -> None:
+        caption = (message.caption or "").strip()
+        try:
+            pending = save_telegram_document(bot, message)
+        except ValueError as exc:
+            bot.reply_to(message, str(exc))
+            return
+        except (ApiException, ValueError) as exc:
+            bot.reply_to(message, str(exc))
+            return
+
+        if caption:
+            send_typing(bot, message.chat.id)
+            try:
+                prompt = build_file_task_prompt(pending, caption)
+                response = ask_assistant(assistant, message.chat.id, prompt)
+            except Exception as exc:  # noqa: BLE001
+                bot.reply_to(message, f"Ошибка: {exc}")
+                return
+            clear_pending(message.chat.id)
+            _reply_from_assistant(bot, message.chat.id, response)
+            return
+
+        bot.reply_to(message, prompt_what_to_do(pending.filename))
 
     @bot.message_handler(content_types=["text"])
     def handle_text(message: types.Message) -> None:
@@ -185,27 +273,24 @@ def register_handlers(bot: telebot.TeleBot, assistant) -> None:
         if not user_text:
             return
 
+        pending = get_pending(message.chat.id)
         send_typing(bot, message.chat.id)
+
+        if pending:
+            prompt = build_file_task_prompt(pending, user_text)
+            try:
+                response = ask_assistant(assistant, message.chat.id, prompt)
+            except Exception as exc:  # noqa: BLE001
+                bot.reply_to(message, f"Ошибка: {exc}")
+                return
+            clear_pending(message.chat.id)
+            _reply_from_assistant(bot, message.chat.id, response)
+            return
+
         try:
             response = ask_assistant(assistant, message.chat.id, user_text)
         except Exception as exc:  # noqa: BLE001
             bot.reply_to(message, f"Ошибка: {exc}")
             return
 
-        delivery = send_artifacts(
-            bot,
-            message.chat.id,
-            response.images,
-            response.files,
-            response.qr_texts,
-        )
-
-        reply_text = format_reply(response.text, delivery)
-        if delivery.failed:
-            reply_text += (
-                "\n\n⚠️ Эмулятор Telegram не поддерживает sendPhoto/sendDocument для: "
-                + ", ".join(delivery.failed)
-                + ".\nФайлы сохранены в bot/workspace/."
-            )
-
-        send_text(bot, message.chat.id, reply_text)
+        _reply_from_assistant(bot, message.chat.id, response)

@@ -103,11 +103,18 @@ def http_request(
 
 @tool
 def read_file(path: str) -> str:
-    """Прочитать текстовый файл из рабочей директории бота."""
+    """Прочитать файл из bot/workspace: txt, md, pdf, docx. Возвращает извлечённый текст."""
+    from bot.file_reader import extract_text
+
     file_path = _resolve_path(path)
     if not file_path.is_file():
         return f"Файл не найден: {file_path}"
-    return file_path.read_text(encoding="utf-8")
+    try:
+        return extract_text(file_path)
+    except ValueError as exc:
+        return str(exc)
+    except Exception as exc:  # noqa: BLE001
+        return f"Ошибка чтения файла: {exc}"
 
 
 @tool

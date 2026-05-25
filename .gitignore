@@ -17,6 +17,6 @@ bot/.env
 # Generated artifacts
 memory.json
 bot/memory.json
+bot/pending_uploads.json
 bot/workspace/*
 !bot/workspace/.gitkeep
-*.png

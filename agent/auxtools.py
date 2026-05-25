@@ -15,10 +15,17 @@ WORKSPACE_ROOT = AGENT_DIR.parent
 
 
 def _latest_rate(symbol: str) -> float:
-    today = str(date.today())
-    series = get_time_series(symbol, today, today)
+    from datetime import timedelta
+
+    today = date.today()
+    day_before_yesterday = today - timedelta(days=2)
+
+    start_date = str(day_before_yesterday)
+    end_date = str(today)
+
+    series = get_time_series(symbol, start_date, end_date)
     if series.empty:
-        msg = f"Нет данных по курсу {symbol} на {today}"
+        msg = f"Нет данных по курсу {symbol} за период {start_date} - {end_date}"
         raise ValueError(msg)
     return float(series.iloc[-1])
 

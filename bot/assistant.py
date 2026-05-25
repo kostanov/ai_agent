@@ -29,7 +29,7 @@ SYSTEM_PROMPT = """Ты AI-агент в Telegram. Понимаешь задач
 Доступные инструменты:
 - web_search — актуальная информация из интернета
 - http_request — произвольные HTTP-запросы
-- read_file / write_file — работа с файлами в bot/workspace
+- read_file / write_file — файлы в bot/workspace (read_file: txt, md, pdf, docx)
 - run_terminal_command — безопасные shell-команды в bot/workspace
 - get_weather — погода по городу
 - get_crypto_price — цена криптовалюты
@@ -44,7 +44,12 @@ SYSTEM_PROMPT = """Ты AI-агент в Telegram. Понимаешь задач
 - НИКОГДА не давай ссылки sandbox:, file: или вымышленные URL для скачивания.
 - Если создал файл — кратко напиши «Файл отправлен в чат» и не дублируй содержимое.
 - В write_file передавай ПОЛНЫЙ текст без сокращений.
-- Для экспорта прошлого ответа возьми полный текст из блока «Последний ответ ассистента» в контексте."""
+- Для экспорта прошлого ответа возьми полный текст из блока «Последний ответ ассистента» в контексте.
+
+Загруженные пользователем файлы:
+- Сохраняются в bot/workspace/uploads/.
+- Если в сообщении указана задача по файлу — сначала read_file, затем выполни задачу (суммаризация, перевод и т.д.).
+- Не выдумывай содержимое файла — только после read_file."""
 
 
 def load_env() -> None:
@@ -132,7 +137,7 @@ def create_llm() -> ChatOpenAI:
         raise RuntimeError(msg)
 
     kwargs: dict[str, Any] = {
-        "model": "gpt-4o-mini",
+        "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
         "temperature": 0,
         "api_key": api_key,
     }
